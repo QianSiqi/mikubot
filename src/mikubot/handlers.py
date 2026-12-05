@@ -2,7 +2,7 @@ import logging
 from typing import Any
 
 from mikubot.ai import AIAssistant
-from mikubot.client import NapCatClient, extract_plain_text
+from mikubot.client import NapCatClient, extract_image_urls, extract_plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +46,13 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
             return
 
         text = extract_plain_text(event)
-        if not text:
+        image_urls = extract_image_urls(event)
+        if not text and not image_urls:
             return
 
         session_id = _get_session_id(event)
         try:
-            reply_text = await ai.chat(session_id, text)
+            reply_text = await ai.chat(session_id, text, image_urls=image_urls)
         except Exception as exc:
             logger.exception("AI chat failed for session %s", session_id)
             reply_text = f"请求 AI 失败：{exc}"

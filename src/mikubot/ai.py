@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from collections import defaultdict, deque
 import json
 import logging
@@ -6,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+import httpx
 from openai import AsyncOpenAI
 
 from mikubot.config import Config
@@ -21,6 +23,25 @@ def _sanitize_reply(text: str) -> str:
     """Remove leaked model citation tokens and tidy trailing whitespace."""
     cleaned = _CITATION_RE.sub("", text)
     return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
+
+
+async def _fetch_image_as_data_url(url: str, timeout: float = 15.0) -> str:
+    """Download an image URL and encode as a base64 data URL; fall back to raw URL on failure."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            if len(resp.content) > 10 * 1024 * 1024:
+                logger.warning("Image too large (%d bytes), passing raw URL", len(resp.content))
+                return url
+            content_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            if not content_type.startswith("image/"):
+                content_type = "image/jpeg"
+            encoded = base64.b64encode(resp.content).decode("ascii")
+            return f"data:{content_type};base64,{encoded}"
+    except Exception:
+        logger.warning("Failed to download image %s, passing raw URL", url, exc_info=True)
+        return url
 
 
 class AIAssistant:
@@ -125,17 +146,37 @@ class AIAssistant:
             "content": content,
         }
 
-    async def chat(self, session_id: str, user_text: str) -> str:
-        """Send a user message, handle any tool calls, and return the assistant reply."""
+    async def chat(
+        self,
+        session_id: str,
+        user_text: str,
+        image_urls: list[str] | None = None,
+    ) -> str:
+        """Send a user message (with optional images), handle tool calls, and return reply."""
         if self._client is None:
             return "尚未配置中转站 OPENAI_API_KEY，请在 .env 中配置后重启机器人。"
+
+        urls = image_urls or []
+        effective_text = user_text.strip() or ("请看看这张图片。" if urls else "")
+        if urls:
+            resolved_urls = await asyncio.gather(
+                *(_fetch_image_as_data_url(u) for u in urls)
+            )
+            user_content: str | list[dict[str, Any]] = [
+                {"type": "text", "text": effective_text},
+                *[{"type": "image_url", "image_url": {"url": u}} for u in resolved_urls],
+            ]
+            history_text = f"{user_text.strip()}\n[附带 {len(urls)} 张图片]".strip()
+        else:
+            user_content = effective_text
+            history_text = effective_text
 
         async with self._locks[session_id]:
             history = self._histories[session_id]
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self.config.system_prompt},
                 *history,
-                {"role": "user", "content": user_text},
+                {"role": "user", "content": user_content},
             ]
 
             reply_text = ""
@@ -172,7 +213,7 @@ class AIAssistant:
                     }
                 )
                 tool_results = await asyncio.gather(
-                    *(self._run_tool_call(tc, user_text) for tc in msg.tool_calls)
+                    *(self._run_tool_call(tc, effective_text) for tc in msg.tool_calls)
                 )
                 messages.extend(tool_results)
             else:
@@ -181,7 +222,7 @@ class AIAssistant:
             if not reply_text:
                 reply_text = "（模型未返回内容）"
 
-            history.append({"role": "user", "content": user_text})
+            history.append({"role": "user", "content": history_text})
             history.append({"role": "assistant", "content": reply_text})
             self._save_histories()
             return reply_text

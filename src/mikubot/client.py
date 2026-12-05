@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+import html
 import json
 import logging
 import re
@@ -12,7 +13,8 @@ from websockets.asyncio.client import ClientConnection
 logger = logging.getLogger(__name__)
 
 MessageHandler = Callable[["NapCatClient", dict[str, Any]], Awaitable[None]]
-_CQ_AT_RE = re.compile(r"\[CQ:at,qq=\d+[^\]]*\]")
+_CQ_TAG_RE = re.compile(r"\[CQ:[^\]]+\]")
+_CQ_IMAGE_URL_RE = re.compile(r"\[CQ:image,[^\]]*url=([^,\]]+)")
 
 
 def extract_plain_text(event: dict[str, Any]) -> str:
@@ -26,8 +28,30 @@ def extract_plain_text(event: dict[str, Any]) -> str:
         ]
         return "".join(parts).strip()
     if isinstance(message, str):
-        return _CQ_AT_RE.sub("", message).strip()
-    return _CQ_AT_RE.sub("", str(event.get("raw_message", ""))).strip()
+        return _CQ_TAG_RE.sub("", message).strip()
+    return _CQ_TAG_RE.sub("", str(event.get("raw_message", ""))).strip()
+
+
+def extract_image_urls(event: dict[str, Any]) -> list[str]:
+    """Extract image URLs from an OneBot 11 message event."""
+    urls: list[str] = []
+    message = event.get("message")
+    if isinstance(message, list):
+        for seg in message:
+            if not isinstance(seg, dict) or seg.get("type") != "image":
+                continue
+            data = seg.get("data") or {}
+            candidate = data.get("url") or data.get("file") or ""
+            if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+                urls.append(html.unescape(candidate))
+        return urls
+
+    raw = message if isinstance(message, str) else str(event.get("raw_message", ""))
+    for match in _CQ_IMAGE_URL_RE.finditer(raw):
+        url = html.unescape(match.group(1))
+        if url.startswith(("http://", "https://")):
+            urls.append(url)
+    return urls
 
 
 class NapCatClient:
