@@ -37,13 +37,15 @@ _PERSONA_EXAMPLES: list[dict[str, str]] = [
 ]
 
 
+def _is_ooc_leak(text: str) -> bool:
+    """Return True if the reply contains out-of-character model/prompt leaks."""
+    return bool(_OOC_LEAK_RE.search(text))
+
+
 def _sanitize_reply(text: str) -> str:
-    """Remove leaked model citation tokens, tidy whitespace, and guard against OOC leaks."""
+    """Remove leaked model citation tokens and tidy trailing whitespace."""
     cleaned = _CITATION_RE.sub("", text)
-    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned).strip()
-    if _OOC_LEAK_RE.search(cleaned):
-        return _OOC_FALLBACK_REPLY
-    return cleaned
+    return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
 
 
 async def _fetch_image_as_data_url(url: str, timeout: float = 15.0) -> str:
@@ -241,6 +243,10 @@ class AIAssistant:
             else:
                 reply_text = "工具调用次数过多，请换个方式提问。"
 
+            if reply_text and _is_ooc_leak(reply_text):
+                logger.info("Detected OOC/prompt leak in reply; regenerating in-character")
+                reply_text = await self._regenerate_in_character(user_content)
+
             if not reply_text:
                 reply_text = "（模型未返回内容）"
 
@@ -248,3 +254,31 @@ class AIAssistant:
             history.append({"role": "assistant", "content": reply_text})
             self._save_histories()
             return reply_text
+
+    async def _regenerate_in_character(
+        self,
+        user_content: str | list[dict[str, Any]],
+    ) -> str:
+        """Re-call the model to produce a natural in-character reply when an OOC leak occurs."""
+        assert self._client is not None
+        retry_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self.config.system_prompt},
+            *_PERSONA_EXAMPLES,
+            {"role": "user", "content": user_content},
+            {
+                "role": "system",
+                "content": (
+                    "刚才的草稿不小心提到了模型、AI或提示词，已被丢弃。"
+                    "请完全站在初音ミク的视角，用自然、活泼、每次不重样的方式重新回复用户刚才的话，"
+                    "绝对不要出现任何模型名称、AI、ChatGPT、GPT 或提示词等字眼。"
+                ),
+            },
+        ]
+        response = await self._client.chat.completions.create(
+            model=self.config.openai_model,
+            messages=retry_messages,
+        )
+        regenerated = _sanitize_reply(response.choices[0].message.content or "")
+        if not regenerated or _is_ooc_leak(regenerated):
+            return _OOC_FALLBACK_REPLY
+        return regenerated
