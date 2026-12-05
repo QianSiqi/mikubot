@@ -79,8 +79,12 @@ class AIAssistant:
                 api_key=config.openai_api_key,
             )
 
-        # Each turn has 2 messages (user + assistant); store per-session history
-        self._max_msgs = max(2, config.max_history_turns * 2)
+        # Each turn has 2 messages (user + assistant); None means unlimited ("inf")
+        self._max_msgs: int | None = (
+            None
+            if config.max_history_turns is None
+            else max(2, config.max_history_turns * 2)
+        )
         self._history_path = Path(config.history_file)
         self._histories: dict[str, deque[dict[str, Any]]] = defaultdict(
             lambda: deque(maxlen=self._max_msgs)
@@ -252,8 +256,71 @@ class AIAssistant:
 
             history.append({"role": "user", "content": history_text})
             history.append({"role": "assistant", "content": reply_text})
+            await self._maybe_compress_history(session_id)
             self._save_histories()
             return reply_text
+
+    async def _maybe_compress_history(self, session_id: str) -> None:
+        """Summarize older turns when history exceeds COMPRESS_THRESHOLD_TURNS."""
+        if (
+            self._client is None
+            or self.config.compress_threshold_turns <= 0
+            or self.config.compress_keep_turns < 1
+        ):
+            return
+
+        history = self._histories[session_id]
+        threshold_msgs = self.config.compress_threshold_turns * 2
+        keep_msgs = self.config.compress_keep_turns * 2
+        if len(history) <= threshold_msgs or len(history) <= keep_msgs:
+            return
+
+        all_msgs = list(history)
+        to_compress = all_msgs[:-keep_msgs]
+        recent = all_msgs[-keep_msgs:]
+
+        transcript_lines: list[str] = []
+        for msg in to_compress:
+            role = msg.get("role")
+            content = str(msg.get("content", "")).strip()
+            if not content:
+                continue
+            label = "用户" if role == "user" else ("初音ミク" if role == "assistant" else "摘要")
+            transcript_lines.append(f"{label}: {content}")
+
+        if not transcript_lines:
+            return
+
+        try:
+            logger.info(
+                "Compressing %d old messages for %s (keeping %d recent)",
+                len(to_compress),
+                session_id,
+                len(recent),
+            )
+            response = await self._client.chat.completions.create(
+                model=self.config.openai_model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "请将以下对话记录压缩成简洁的中文摘要，保留关键事实、用户昵称/偏好、"
+                            "重要约定和未完成的话题，控制在 300 字以内，只输出摘要正文，不要编造信息。"
+                        ),
+                    },
+                    {"role": "user", "content": "\n".join(transcript_lines)},
+                ],
+            )
+            summary = _sanitize_reply(response.choices[0].message.content or "")
+            if not summary:
+                return
+            compressed = [{"role": "system", "content": f"【历史对话摘要】\n{summary}"}]
+            self._histories[session_id] = deque(
+                compressed + recent,
+                maxlen=self._max_msgs,
+            )
+        except Exception:
+            logger.warning("Failed to compress history for %s", session_id, exc_info=True)
 
     async def _regenerate_in_character(
         self,

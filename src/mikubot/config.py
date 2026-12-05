@@ -24,13 +24,22 @@ class Config:
     openai_api_key: str
     openai_model: str
     system_prompt: str
-    max_history_turns: int
+    max_history_turns: int | None
+    compress_threshold_turns: int
+    compress_keep_turns: int
     history_file: str
     admin_users: frozenset[int]
 
     deepseek_api_key: str
     deepseek_search_url: str
     deepseek_search_count: int
+
+
+def _parse_max_history_turns(raw: str) -> int | None:
+    value = raw.strip().lower()
+    if value in ("inf", "infinity", "none", "unlimited"):
+        return None
+    return int(value)
 
 
 def load_config() -> Config:
@@ -47,7 +56,9 @@ def load_config() -> Config:
         openai_model=os.getenv("OPENAI_MODEL", "gpt-6-luna").strip() or "gpt-6-luna",
         system_prompt=os.getenv("SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT).strip()
         or DEFAULT_SYSTEM_PROMPT,
-        max_history_turns=int(os.getenv("MAX_HISTORY_TURNS", "10")),
+        max_history_turns=_parse_max_history_turns(os.getenv("MAX_HISTORY_TURNS", "inf")),
+        compress_threshold_turns=int(os.getenv("COMPRESS_THRESHOLD_TURNS", "20")),
+        compress_keep_turns=int(os.getenv("COMPRESS_KEEP_TURNS", "6")),
         history_file=os.getenv("HISTORY_FILE", "data/histories.json").strip()
         or "data/histories.json",
         admin_users=frozenset(
