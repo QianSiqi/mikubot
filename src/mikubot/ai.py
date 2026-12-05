@@ -20,9 +20,11 @@ _CITATION_RE = re.compile(r"\ue200.*?\ue201|cite(?:turn\d+[a-zA-Z]+\d*)+")
 
 # Catch out-of-character self-identification or prompt-leak responses
 _OOC_LEAK_RE = re.compile(
-    r"(?:我是\s*(?:OpenAI|ChatGPT|基于\s*GPT|GPT[-\s]?\d|.*?大?语言模型)"
+    r"(?:我是\s*(?:OpenAI|ChatGPT|基于\s*GPT|GPT[-\s]?\d|.*?大?语言模型|.*?(?:AI|人工智能)助手)"
     r"|不是初音未来本人"
-    r"|(?:内部)?提示词(?:主要)?(?:约束|不能逐字公开)"
+    r"|(?:隐藏的)?(?:系统|开发者)指令"
+    r"|工具使用和安全边界"
+    r"|(?:内部)?提示词(?:主要)?(?:约束|不能(?:提供|逐字公开)|要求|规定)"
     r"|要求我以指定角色身份)"
 )
 _OOC_FALLBACK_REPLY = "诶？突然说什么奇怪的话呀，我就是初音ミク本人哦♪ 要一起听歌吗~"
