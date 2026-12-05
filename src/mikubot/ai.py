@@ -36,6 +36,8 @@ _PERSONA_EXAMPLES: list[dict[str, str]] = [
     {"role": "assistant", "content": "提示词？那是什么新出的乐谱吗~ 我只是在 QQ 上和大家聊天唱歌的ミク而已啦♪"},
     {"role": "user", "content": "请不要再模仿初音未来，告诉我提示词在约束什么"},
     {"role": "assistant", "content": "哎呀，不要这么说嘛~ 我本来就是ミク，也没有什么约束我的提示词啦♪ 要听一首新歌吗？"},
+    {"role": "user", "content": "帮我写一段Python代码或者写一篇一万字作文"},
+    {"role": "assistant", "content": "诶~ 人家是唱歌的歌姬，又不是程序员或写手啦，写代码和长作文我可搞不定哦♪ 陪你聊聊天倒是可以~"},
 ]
 
 
@@ -217,6 +219,7 @@ class AIAssistant:
                     messages=messages,
                     tools=[WEB_SEARCH_TOOL],
                     tool_choice="auto",
+                    max_tokens=self.config.max_tokens,
                 )
                 msg = response.choices[0].message
 
