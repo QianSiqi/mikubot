@@ -1,0 +1,187 @@
+import asyncio
+from collections import defaultdict, deque
+import json
+import logging
+from pathlib import Path
+import re
+from typing import Any
+
+from openai import AsyncOpenAI
+
+from mikubot.config import Config
+from mikubot.tools import WEB_SEARCH_TOOL, deepseek_web_search
+
+logger = logging.getLogger(__name__)
+
+# Strip leaked internal citation markers such as "citeturn0search1turn0search4" or "\ue200...\ue201"
+_CITATION_RE = re.compile(r"\ue200.*?\ue201|cite(?:turn\d+[a-zA-Z]+\d*)+")
+
+
+def _sanitize_reply(text: str) -> str:
+    """Remove leaked model citation tokens and tidy trailing whitespace."""
+    cleaned = _CITATION_RE.sub("", text)
+    return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
+
+
+class AIAssistant:
+    """LLM chat manager using an OpenAI-compatible relay with DeepSeek web search tool."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self._client: AsyncOpenAI | None = None
+        if config.openai_api_key:
+            self._client = AsyncOpenAI(
+                base_url=config.openai_base_url or None,
+                api_key=config.openai_api_key,
+            )
+
+        # Each turn has 2 messages (user + assistant); store per-session history
+        self._max_msgs = max(2, config.max_history_turns * 2)
+        self._history_path = Path(config.history_file)
+        self._histories: dict[str, deque[dict[str, Any]]] = defaultdict(
+            lambda: deque(maxlen=self._max_msgs)
+        )
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._load_histories()
+
+    def _load_histories(self) -> None:
+        """Load persisted conversation histories from disk if present."""
+        if not self._history_path.exists():
+            return
+        try:
+            raw = json.loads(self._history_path.read_text(encoding="utf-8"))
+        except Exception:
+            logger.warning("Failed to load history file %s; starting fresh", self._history_path, exc_info=True)
+            return
+
+        if not isinstance(raw, dict):
+            return
+        for session_id, msgs in raw.items():
+            if isinstance(session_id, str) and isinstance(msgs, list):
+                valid = [
+                    m for m in msgs
+                    if isinstance(m, dict) and isinstance(m.get("role"), str) and "content" in m
+                ]
+                if valid:
+                    self._histories[session_id] = deque(valid, maxlen=self._max_msgs)
+
+    def _save_histories(self) -> None:
+        """Atomically persist all conversation histories to disk."""
+        try:
+            self._history_path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                session_id: list(msgs)
+                for session_id, msgs in self._histories.items()
+                if msgs
+            }
+            tmp_path = self._history_path.with_suffix(f"{self._history_path.suffix}.tmp")
+            tmp_path.write_text(
+                json.dumps(data, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            tmp_path.replace(self._history_path)
+        except Exception:
+            logger.exception("Failed to save history file %s", self._history_path)
+
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None
+
+    def clear_history(self, session_id: str) -> None:
+        """Clear conversation history for a session and persist."""
+        if self._histories.pop(session_id, None) is not None:
+            self._save_histories()
+
+    async def _run_tool_call(
+        self,
+        tool_call: Any,
+        ori_question: str,
+    ) -> dict[str, Any]:
+        name = tool_call.function.name
+        raw_args = tool_call.function.arguments or "{}"
+
+        if name != "web_search":
+            content = f"未知工具：{name}"
+        else:
+            try:
+                args = json.loads(raw_args)
+            except json.JSONDecodeError:
+                args = {"query": raw_args}
+
+            query = str(args.get("query", "")).strip()
+            count = int(args.get("count") or self.config.deepseek_search_count)
+            logger.info("Executing DeepSeek web_search: query=%r, count=%d", query, count)
+            content = await deepseek_web_search(
+                query,
+                api_key=self.config.deepseek_api_key,
+                search_url=self.config.deepseek_search_url,
+                count=count,
+                ori_question=ori_question,
+            )
+
+        return {
+            "role": "tool",
+            "tool_call_id": tool_call.id,
+            "content": content,
+        }
+
+    async def chat(self, session_id: str, user_text: str) -> str:
+        """Send a user message, handle any tool calls, and return the assistant reply."""
+        if self._client is None:
+            return "尚未配置中转站 OPENAI_API_KEY，请在 .env 中配置后重启机器人。"
+
+        async with self._locks[session_id]:
+            history = self._histories[session_id]
+            messages: list[dict[str, Any]] = [
+                {"role": "system", "content": self.config.system_prompt},
+                *history,
+                {"role": "user", "content": user_text},
+            ]
+
+            reply_text = ""
+            max_tool_rounds = 5
+            for _ in range(max_tool_rounds):
+                response = await self._client.chat.completions.create(
+                    model=self.config.openai_model,
+                    messages=messages,
+                    tools=[WEB_SEARCH_TOOL],
+                    tool_choice="auto",
+                )
+                msg = response.choices[0].message
+
+                if not msg.tool_calls:
+                    reply_text = _sanitize_reply(msg.content or "")
+                    break
+
+                # Append assistant tool-call message and execute all requested tools
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.content or "",
+                        "tool_calls": [
+                            {
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.function.name,
+                                    "arguments": tc.function.arguments,
+                                },
+                            }
+                            for tc in msg.tool_calls
+                        ],
+                    }
+                )
+                tool_results = await asyncio.gather(
+                    *(self._run_tool_call(tc, user_text) for tc in msg.tool_calls)
+                )
+                messages.extend(tool_results)
+            else:
+                reply_text = "工具调用次数过多，请换个方式提问。"
+
+            if not reply_text:
+                reply_text = "（模型未返回内容）"
+
+            history.append({"role": "user", "content": user_text})
+            history.append({"role": "assistant", "content": reply_text})
+            self._save_histories()
+            return reply_text

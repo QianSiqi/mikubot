@@ -1,0 +1,22 @@
+[project]
+name = "mikubot"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "QianSiqi", email = "3959380824@qq.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "openai>=3.65.0",
+    "python-dotenv>=1.2.4",
+    "websockets>=17.4",
+]
+
+[project.scripts]
+mikubot = "mikubot:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
