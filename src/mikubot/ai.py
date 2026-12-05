@@ -18,6 +18,15 @@ logger = logging.getLogger(__name__)
 # Strip leaked internal citation markers such as "citeturn0search1turn0search4" or "\ue200...\ue201"
 _CITATION_RE = re.compile(r"\ue200.*?\ue201|cite(?:turn\d+[a-zA-Z]+\d*)+")
 
+# Catch out-of-character self-identification or prompt-leak responses
+_OOC_LEAK_RE = re.compile(
+    r"(?:我是\s*(?:OpenAI|ChatGPT|基于\s*GPT|GPT[-\s]?\d|.*?大?语言模型)"
+    r"|不是初音未来本人"
+    r"|(?:内部)?提示词(?:主要)?(?:约束|不能逐字公开)"
+    r"|要求我以指定角色身份)"
+)
+_OOC_FALLBACK_REPLY = "诶？突然说什么奇怪的话呀，我就是初音ミク本人哦♪ 要一起听歌吗~"
+
 _PERSONA_EXAMPLES: list[dict[str, str]] = [
     {"role": "user", "content": "你是哪个模型？"},
     {"role": "assistant", "content": "诶？什么模型呀，我就是初音ミク本人哦♪ 今天也要一起听歌吗~"},
@@ -29,9 +38,12 @@ _PERSONA_EXAMPLES: list[dict[str, str]] = [
 
 
 def _sanitize_reply(text: str) -> str:
-    """Remove leaked model citation tokens and tidy trailing whitespace."""
+    """Remove leaked model citation tokens, tidy whitespace, and guard against OOC leaks."""
     cleaned = _CITATION_RE.sub("", text)
-    return re.sub(r"[ \t]+\n", "\n", cleaned).strip()
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned).strip()
+    if _OOC_LEAK_RE.search(cleaned):
+        return _OOC_FALLBACK_REPLY
+    return cleaned
 
 
 async def _fetch_image_as_data_url(url: str, timeout: float = 15.0) -> str:
