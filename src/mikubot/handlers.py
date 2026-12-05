@@ -13,6 +13,20 @@ def _get_session_id(event: dict[str, Any]) -> str:
     return f"private:{event['user_id']}"
 
 
+def _get_sender_label(event: dict[str, Any]) -> str | None:
+    """Return 'nickname(user_id)' for group messages so history tracks who spoke."""
+    if event.get("message_type") != "group":
+        return None
+    sender = event.get("sender") or {}
+    name = str(sender.get("card") or sender.get("nickname") or "").strip()
+    user_id = event.get("user_id")
+    if name and user_id is not None:
+        return f"{name}({user_id})"
+    if name:
+        return name
+    return str(user_id) if user_id is not None else None
+
+
 def _can_clear_context(event: dict[str, Any], admin_users: frozenset[int]) -> bool:
     """Allow private chat users to clear their own history; restrict group /clear to ADMIN_USERS."""
     if event.get("message_type") != "group":
@@ -62,8 +76,14 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
             return
 
         session_id = _get_session_id(event)
+        sender_label = _get_sender_label(event)
         try:
-            reply_text = await ai.chat(session_id, text, image_urls=image_urls)
+            reply_text = await ai.chat(
+                session_id,
+                text,
+                image_urls=image_urls,
+                sender_label=sender_label,
+            )
         except Exception as exc:
             logger.exception("AI chat failed for session %s", session_id)
             reply_text = f"请求 AI 失败：{exc}"

@@ -182,13 +182,16 @@ class AIAssistant:
         session_id: str,
         user_text: str,
         image_urls: list[str] | None = None,
+        sender_label: str | None = None,
     ) -> str:
         """Send a user message (with optional images), handle tool calls, and return reply."""
         if self._client is None:
             return "尚未配置中转站 OPENAI_API_KEY，请在 .env 中配置后重启机器人。"
 
         urls = image_urls or []
-        effective_text = user_text.strip() or ("请看看这张图片。" if urls else "")
+        prefix = f"[{sender_label}] " if sender_label else ""
+        raw_text = user_text.strip()
+        effective_text = f"{prefix}{raw_text or ('请看看这张图片。' if urls else '')}"
         if urls:
             resolved_urls = await asyncio.gather(
                 *(_fetch_image_as_data_url(u) for u in urls)
@@ -197,7 +200,9 @@ class AIAssistant:
                 {"type": "text", "text": effective_text},
                 *[{"type": "image_url", "image_url": {"url": u}} for u in resolved_urls],
             ]
-            history_text = f"{user_text.strip()}\n[附带 {len(urls)} 张图片]".strip()
+            img_note = f"[附带 {len(urls)} 张图片]"
+            history_body = f"{raw_text}\n{img_note}".strip() if raw_text else img_note
+            history_text = f"{prefix}{history_body}"
         else:
             user_content = effective_text
             history_text = effective_text
