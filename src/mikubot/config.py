@@ -28,6 +28,7 @@ class Config:
     system_prompt: str
     max_history_turns: int
     history_file: str
+    admin_users: frozenset[int]
 
     deepseek_api_key: str
     deepseek_search_url: str
@@ -51,6 +52,11 @@ def load_config() -> Config:
         max_history_turns=int(os.getenv("MAX_HISTORY_TURNS", "10")),
         history_file=os.getenv("HISTORY_FILE", "data/histories.json").strip()
         or "data/histories.json",
+        admin_users=frozenset(
+            int(uid.strip())
+            for uid in os.getenv("ADMIN_USERS", "").split(",")
+            if uid.strip().isdigit()
+        ),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
         deepseek_search_url=os.getenv(
             "DEEPSEEK_SEARCH_URL", "https://api.deepseek.com/v1/tools/search"
