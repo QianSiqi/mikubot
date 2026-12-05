@@ -14,14 +14,11 @@ def _get_session_id(event: dict[str, Any]) -> str:
 
 
 def _can_clear_context(event: dict[str, Any], admin_users: frozenset[int]) -> bool:
-    """Allow private chat users to clear their own history; restrict group /clear to admins."""
+    """Allow private chat users to clear their own history; restrict group /clear to ADMIN_USERS."""
     if event.get("message_type") != "group":
         return True
     user_id = event.get("user_id")
-    if user_id is not None and int(user_id) in admin_users:
-        return True
-    role = (event.get("sender") or {}).get("role")
-    return role in ("owner", "admin")
+    return user_id is not None and int(user_id) in admin_users
 
 
 def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
@@ -34,7 +31,7 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
     @bot.on_command("clear")
     async def handle_clear(client: NapCatClient, event: dict[str, Any]) -> None:
         if not _can_clear_context(event, ai.config.admin_users):
-            await client.reply(event, "只有群主、群管理员或机器人管理员才能清空群聊上下文哦~")
+            await client.reply(event, "只有机器人管理员才能清空群聊上下文哦~")
             return
         ai.clear_history(_get_session_id(event))
         await client.reply(event, "已清空当前对话上下文。")
