@@ -1,4 +1,5 @@
 import logging
+import random
 from typing import Any
 
 from mikubot.ai import AIAssistant
@@ -94,4 +95,8 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
             logger.exception("AI chat failed for session %s", session_id)
             reply_text = f"请求 AI 失败：{exc}"
 
-        await client.reply(event, reply_text, quote=True)
+        if msg_type == "group":
+            reply_style = random.choice(["quote", "plain", "at"])
+        else:
+            reply_style = random.choice(["quote", "plain"])
+        await client.reply(event, reply_text, style=reply_style)

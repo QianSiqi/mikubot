@@ -301,17 +301,27 @@ class NapCatClient:
         message: str,
         *,
         quote: bool = False,
+        style: str | None = None,
     ) -> dict[str, Any]:
-        """Reply to either a group or private message event, optionally quoting it."""
+        """Reply to a group or private message using 'plain', 'quote', or 'at' style."""
+        chosen_style = style or ("quote" if quote else "plain")
         payload: str | list[dict[str, Any]] = message
         msg_id = event.get("message_id")
-        if quote and msg_id is not None:
+        user_id = event.get("user_id")
+        is_group = event.get("message_type") == "group"
+
+        if chosen_style == "quote" and msg_id is not None:
             payload = [
                 {"type": "reply", "data": {"id": str(msg_id)}},
                 {"type": "text", "data": {"text": message}},
             ]
+        elif chosen_style == "at" and is_group and user_id is not None:
+            payload = [
+                {"type": "at", "data": {"qq": str(user_id)}},
+                {"type": "text", "data": {"text": f" {message}"}},
+            ]
 
-        if event.get("message_type") == "group":
+        if is_group:
             return await self.send_group_msg(int(event["group_id"]), payload)
         return await self.send_private_msg(int(event["user_id"]), payload)
 
