@@ -2,7 +2,7 @@ import logging
 from typing import Any
 
 from mikubot.ai import AIAssistant
-from mikubot.client import NapCatClient, extract_image_urls, extract_plain_text
+from mikubot.client import NapCatClient
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +70,7 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
         if msg_type not in ("private", "group"):
             return
 
-        text = extract_plain_text(event)
-        image_urls = extract_image_urls(event)
+        text, image_urls = await client.extract_message_content(event)
 
         quoted = await client.get_quoted_message(event)
         if quoted is not None:

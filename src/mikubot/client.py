@@ -16,6 +16,7 @@ MessageHandler = Callable[["NapCatClient", dict[str, Any]], Awaitable[None]]
 _CQ_TAG_RE = re.compile(r"\[CQ:[^\]]+\]")
 _CQ_IMAGE_URL_RE = re.compile(r"\[CQ:image,[^\]]*url=([^,\]]+)")
 _CQ_REPLY_RE = re.compile(r"\[CQ:reply,[^\]]*id=([^,\]]+)")
+_CQ_FORWARD_RE = re.compile(r"\[CQ:forward,[^\]]*id=([^,\]]+)")
 
 
 def extract_reply_id(event: dict[str, Any]) -> str | None:
@@ -32,6 +33,26 @@ def extract_reply_id(event: dict[str, Any]) -> str | None:
     raw = message if isinstance(message, str) else str(event.get("raw_message", ""))
     match = _CQ_REPLY_RE.search(raw)
     return match.group(1).strip() if match else None
+
+
+def extract_forward_ids(event: dict[str, Any]) -> list[str]:
+    """Extract forward (chat history) IDs from an OneBot 11 message event."""
+    ids: list[str] = []
+    message = event.get("message")
+    if isinstance(message, list):
+        for seg in message:
+            if isinstance(seg, dict) and seg.get("type") == "forward":
+                fwd_id = (seg.get("data") or {}).get("id")
+                if fwd_id is not None and str(fwd_id).strip():
+                    ids.append(str(fwd_id).strip())
+        return ids
+
+    raw = message if isinstance(message, str) else str(event.get("raw_message", ""))
+    for match in _CQ_FORWARD_RE.finditer(raw):
+        fwd_id = match.group(1).strip()
+        if fwd_id:
+            ids.append(fwd_id)
+    return ids
 
 
 def extract_plain_text(event: dict[str, Any]) -> str:
@@ -174,6 +195,79 @@ class NapCatClient:
             {"group_id": group_id, "message": message},
         )
 
+    async def get_forward_message(
+        self,
+        forward_id: str,
+        *,
+        max_nodes: int = 30,
+    ) -> tuple[str, list[str]] | None:
+        """Fetch and format a forwarded chat history via OneBot get_forward_msg."""
+        try:
+            resp = await self.call_api("get_forward_msg", {"id": forward_id}, timeout=8.0)
+            data = resp.get("data")
+            if isinstance(data, dict):
+                nodes = data.get("messages") or data.get("message") or []
+            elif isinstance(data, list):
+                nodes = data
+            else:
+                nodes = []
+            if not isinstance(nodes, list) or not nodes:
+                return None
+
+            lines: list[str] = []
+            images: list[str] = []
+            for node in nodes[:max_nodes]:
+                if not isinstance(node, dict):
+                    continue
+                sender = node.get("sender") or {}
+                name = str(
+                    sender.get("card")
+                    or sender.get("nickname")
+                    or node.get("nickname")
+                    or node.get("user_id")
+                    or "某人"
+                ).strip()
+                msg_body = node.get("content") if "content" in node else node.get("message")
+                node_event = {"message": msg_body} if msg_body is not None else node
+                node_text = extract_plain_text(node_event)
+                node_imgs = extract_image_urls(node_event)
+                images.extend(node_imgs)
+                if node_text and node_imgs:
+                    lines.append(f"{name}: {node_text} [图片x{len(node_imgs)}]")
+                elif node_text:
+                    lines.append(f"{name}: {node_text}")
+                elif node_imgs:
+                    lines.append(f"{name}: [图片x{len(node_imgs)}]")
+
+            if len(nodes) > max_nodes:
+                lines.append(f"...（共 {len(nodes)} 条，已截取前 {max_nodes} 条）")
+            if not lines:
+                return None
+            return "[聊天记录]\n" + "\n".join(lines), images
+        except Exception:
+            logger.warning("Failed to fetch forward message id=%s", forward_id, exc_info=True)
+            return None
+
+    async def extract_message_content(
+        self,
+        event: dict[str, Any],
+    ) -> tuple[str, list[str]]:
+        """Extract plain text, image URLs, and any forwarded chat history from an event."""
+        parts: list[str] = []
+        text = extract_plain_text(event)
+        if text:
+            parts.append(text)
+        images = extract_image_urls(event)
+
+        for fwd_id in extract_forward_ids(event):
+            fwd = await self.get_forward_message(fwd_id)
+            if fwd is not None:
+                fwd_text, fwd_images = fwd
+                parts.append(fwd_text)
+                images.extend(fwd_images)
+
+        return "\n".join(parts).strip(), images
+
     async def get_quoted_message(
         self,
         event: dict[str, Any],
@@ -192,8 +286,7 @@ class NapCatClient:
             sender_name = str(
                 sender.get("card") or sender.get("nickname") or data.get("user_id") or "某人"
             ).strip()
-            quoted_text = extract_plain_text(data)
-            quoted_images = extract_image_urls(data)
+            quoted_text, quoted_images = await self.extract_message_content(data)
             if not quoted_text and not quoted_images:
                 return None
             summary = f"[引用 {sender_name}: {quoted_text or '[图片]'}]"
