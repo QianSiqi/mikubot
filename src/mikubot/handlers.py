@@ -3,7 +3,12 @@ import random
 from typing import Any
 
 from mikubot.ai import AIAssistant
-from mikubot.client import NapCatClient
+from mikubot.client import (
+    NapCatClient,
+    extract_forward_ids,
+    extract_image_urls,
+    extract_plain_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +71,33 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
     @bot.on_message
     async def handle_ai_chat(client: NapCatClient, event: dict[str, Any]) -> None:
         msg_type = event.get("message_type")
-        if msg_type == "group" and not client.is_at_me(event):
-            return
         if msg_type not in ("private", "group"):
             return
+
+        session_id = _get_session_id(event)
+        sender_label = _get_sender_label(event)
+
+        if msg_type == "group" and not client.is_at_me(event):
+            plain_text = extract_plain_text(event)
+            plain_imgs = extract_image_urls(event)
+            has_forward = bool(extract_forward_ids(event))
+            if not plain_text and not plain_imgs and not has_forward:
+                return
+
+            if random.random() >= ai.config.group_random_reply_prob:
+                notes: list[str] = []
+                if plain_text:
+                    notes.append(plain_text)
+                if plain_imgs:
+                    notes.append(f"[附带 {len(plain_imgs)} 张图片]")
+                if has_forward:
+                    notes.append("[聊天记录]")
+                await ai.record_group_message(
+                    session_id,
+                    " ".join(notes),
+                    sender_label=sender_label,
+                )
+                return
 
         text, image_urls = await client.extract_message_content(event)
 
@@ -81,9 +109,6 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
 
         if not text and not image_urls:
             return
-
-        session_id = _get_session_id(event)
-        sender_label = _get_sender_label(event)
         try:
             reply_text = await ai.chat(
                 session_id,

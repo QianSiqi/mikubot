@@ -144,6 +144,57 @@ class AIAssistant:
         if self._histories.pop(session_id, None) is not None:
             self._save_histories()
 
+    async def record_group_message(
+        self,
+        session_id: str,
+        content: str,
+        sender_label: str | None = None,
+    ) -> None:
+        """Record a passive group message into history without triggering a reply."""
+        clean = content.strip()
+        if not clean:
+            return
+        entry = f"[{sender_label}] {clean}" if sender_label else clean
+        async with self._locks[session_id]:
+            self._histories[session_id].append({"role": "user", "content": entry})
+            await self._maybe_compress_history(session_id)
+            self._save_histories()
+
+    def _get_user_group_context(
+        self,
+        user_id: str,
+        max_msgs_per_group: int = 10,
+    ) -> str | None:
+        """Collect recent group context from groups where this user has spoken."""
+        marker = f"({user_id})"
+        sections: list[str] = []
+        for sid, msgs in list(self._histories.items()):
+            if not sid.startswith("group:") or not msgs:
+                continue
+            msg_list = list(msgs)
+            if not any(marker in str(m.get("content", "")) for m in msg_list):
+                continue
+            group_id = sid.split(":", 1)[1]
+            lines: list[str] = []
+            for m in msg_list[-max_msgs_per_group:]:
+                role = m.get("role")
+                body = str(m.get("content", "")).strip()
+                if not body:
+                    continue
+                if role == "assistant":
+                    lines.append(f"初音ミク: {body}")
+                else:
+                    lines.append(body)
+            if lines:
+                sections.append(f"【群 {group_id} 近期记录】\n" + "\n".join(lines))
+
+        if not sections:
+            return None
+        return (
+            "以下是你和这位用户在群聊中的近期对话记录，如果对方在私聊里提起群里的事或相关话题，"
+            "你可以自然地结合这些记忆来聊：\n\n" + "\n\n".join(sections[-3:])
+        )
+
     async def _run_tool_call(
         self,
         tool_call: Any,
@@ -207,11 +258,21 @@ class AIAssistant:
             user_content = effective_text
             history_text = effective_text
 
+        cross_group_ctx: str | None = None
+        if session_id.startswith("private:"):
+            uid = session_id.split(":", 1)[1]
+            cross_group_ctx = self._get_user_group_context(uid)
+
         async with self._locks[session_id]:
             history = self._histories[session_id]
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": self.config.system_prompt},
                 *_PERSONA_EXAMPLES,
+                *(
+                    [{"role": "system", "content": cross_group_ctx}]
+                    if cross_group_ctx
+                    else []
+                ),
                 *history,
                 {"role": "user", "content": user_content},
             ]

@@ -31,6 +31,7 @@ class Config:
     compress_keep_turns: int
     history_file: str
     admin_users: frozenset[int]
+    group_random_reply_prob: float
 
     deepseek_api_key: str
     deepseek_search_url: str
@@ -68,6 +69,9 @@ def load_config() -> Config:
             int(uid.strip())
             for uid in os.getenv("ADMIN_USERS", "").split(",")
             if uid.strip().isdigit()
+        ),
+        group_random_reply_prob=max(
+            0.0, min(1.0, float(os.getenv("GROUP_RANDOM_REPLY_PROB", "0.05")))
         ),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
         deepseek_search_url=os.getenv(
