@@ -15,6 +15,23 @@ logger = logging.getLogger(__name__)
 MessageHandler = Callable[["NapCatClient", dict[str, Any]], Awaitable[None]]
 _CQ_TAG_RE = re.compile(r"\[CQ:[^\]]+\]")
 _CQ_IMAGE_URL_RE = re.compile(r"\[CQ:image,[^\]]*url=([^,\]]+)")
+_CQ_REPLY_RE = re.compile(r"\[CQ:reply,[^\]]*id=([^,\]]+)")
+
+
+def extract_reply_id(event: dict[str, Any]) -> str | None:
+    """Extract the quoted message_id from an OneBot 11 reply segment if present."""
+    message = event.get("message")
+    if isinstance(message, list):
+        for seg in message:
+            if isinstance(seg, dict) and seg.get("type") == "reply":
+                msg_id = (seg.get("data") or {}).get("id")
+                if msg_id is not None and str(msg_id).strip():
+                    return str(msg_id).strip()
+        return None
+
+    raw = message if isinstance(message, str) else str(event.get("raw_message", ""))
+    match = _CQ_REPLY_RE.search(raw)
+    return match.group(1).strip() if match else None
 
 
 def extract_plain_text(event: dict[str, Any]) -> str:
@@ -135,25 +152,75 @@ class NapCatClient:
         finally:
             self._pending.pop(echo, None)
 
-    async def send_private_msg(self, user_id: int, message: str) -> dict[str, Any]:
+    async def send_private_msg(
+        self,
+        user_id: int,
+        message: str | list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Send a private message to a QQ user."""
         return await self.call_api(
             "send_private_msg",
             {"user_id": user_id, "message": message},
         )
 
-    async def send_group_msg(self, group_id: int, message: str) -> dict[str, Any]:
+    async def send_group_msg(
+        self,
+        group_id: int,
+        message: str | list[dict[str, Any]],
+    ) -> dict[str, Any]:
         """Send a message to a QQ group."""
         return await self.call_api(
             "send_group_msg",
             {"group_id": group_id, "message": message},
         )
 
-    async def reply(self, event: dict[str, Any], message: str) -> dict[str, Any]:
-        """Reply to either a group or private message event."""
+    async def get_quoted_message(
+        self,
+        event: dict[str, Any],
+    ) -> tuple[str, list[str]] | None:
+        """Fetch quoted message summary and image URLs via OneBot get_msg."""
+        reply_id = extract_reply_id(event)
+        if not reply_id:
+            return None
+        try:
+            msg_id: int | str = int(reply_id) if reply_id.lstrip("-").isdigit() else reply_id
+            resp = await self.call_api("get_msg", {"message_id": msg_id}, timeout=5.0)
+            data = resp.get("data")
+            if not isinstance(data, dict):
+                return None
+            sender = data.get("sender") or {}
+            sender_name = str(
+                sender.get("card") or sender.get("nickname") or data.get("user_id") or "某人"
+            ).strip()
+            quoted_text = extract_plain_text(data)
+            quoted_images = extract_image_urls(data)
+            if not quoted_text and not quoted_images:
+                return None
+            summary = f"[引用 {sender_name}: {quoted_text or '[图片]'}]"
+            return summary, quoted_images
+        except Exception:
+            logger.warning("Failed to fetch quoted message id=%s", reply_id, exc_info=True)
+            return None
+
+    async def reply(
+        self,
+        event: dict[str, Any],
+        message: str,
+        *,
+        quote: bool = False,
+    ) -> dict[str, Any]:
+        """Reply to either a group or private message event, optionally quoting it."""
+        payload: str | list[dict[str, Any]] = message
+        msg_id = event.get("message_id")
+        if quote and msg_id is not None:
+            payload = [
+                {"type": "reply", "data": {"id": str(msg_id)}},
+                {"type": "text", "data": {"text": message}},
+            ]
+
         if event.get("message_type") == "group":
-            return await self.send_group_msg(int(event["group_id"]), message)
-        return await self.send_private_msg(int(event["user_id"]), message)
+            return await self.send_group_msg(int(event["group_id"]), payload)
+        return await self.send_private_msg(int(event["user_id"]), payload)
 
     async def _handle_payload(self, raw: str) -> None:
         data: dict[str, Any] = json.loads(raw)

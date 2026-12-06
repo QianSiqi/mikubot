@@ -72,6 +72,13 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
 
         text = extract_plain_text(event)
         image_urls = extract_image_urls(event)
+
+        quoted = await client.get_quoted_message(event)
+        if quoted is not None:
+            quoted_summary, quoted_images = quoted
+            text = f"{quoted_summary}\n{text}".strip()
+            image_urls = [*quoted_images, *image_urls]
+
         if not text and not image_urls:
             return
 
@@ -88,4 +95,4 @@ def register_handlers(bot: NapCatClient, ai: AIAssistant) -> None:
             logger.exception("AI chat failed for session %s", session_id)
             reply_text = f"请求 AI 失败：{exc}"
 
-        await client.reply(event, reply_text)
+        await client.reply(event, reply_text, quote=True)
